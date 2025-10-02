@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>幸運大轉盤 (雲端同步版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+    
+    <!-- Firebase SDK (v9 compat) - [修改] 改為 Firestore -->
+    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+
+    <!-- ✨ 新增：環境參數（請複製 config.sample.js 為 config.js 並填入） -->
+    <script src="./config.js"></script>
+
+    <style>
+        body { font-family: 'Inter', 'Noto Sans TC', sans-serif; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+        .input-field { box-shadow: inset 0 1px 2px rgba(0,0,0,0.5); appearance: none; border: 2px solid #334155; border-radius: 0.5rem; width: 100%; padding: 0.75rem 1rem; background-color: #0f172a; color: #f1f5f9; line-height: 1.25; transition: all 0.2s; }
+        .input-field:focus { outline: none; box-shadow: 0 0 0 3px #fbbf2466; border-color: #fbbf24;}
+        .btn-primary { background-color: #fbbf24; color: #1e293b; font-weight: bold; border-radius: 0.5rem; transition: background-color 0.3s, transform 0.1s; }
+        .btn-primary:hover { background-color: #fcd34d; }
+        .btn-primary:active { transform: scale(0.98); }
+        .t-colors { transition: all 0.2s; }
+        .tab-active { color: #fbbf24; border-bottom: 2px solid #fbbf24; }
+        .tab-inactive { color: #94a3b8; border-color: transparent; }
+        .tab-inactive:hover { color: white; }
+        .btn-export { text-align: center; padding: 0.5rem 0.75rem; background-color: #059669; border-radius: 0.5rem; transition: background-color 0.2s; font-size: 0.875rem; }
+        .btn-export:hover { background-color: #047857; }
+        .animate-fade-in-up { animation: fade-in-up 0.5s cubic-bezier(0.25, 0.46, 0.45, 0.94) both; }
+        @keyframes fade-in-up { 0% { opacity: 0; transform: translateY(20px); } 100% { opacity: 1; transform: translateY(0); } }
+        /* 隱藏滾動條 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="bg-slate-900 text-white font-sans">
+
+    <!-- 全螢幕載入畫面 -->
+    <div id="loading-screen" class="fixed inset-0 bg-slate-900 z-50 flex flex-col items-center justify-center text-center p-4">
+        <svg class="animate-spin h-10 w-10 text-amber-400 mb-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+        <p id="loading-text" class="text-xl text-slate-300">正在連接雲端服務...</p>
+    </div>
+
+    <!-- 登入畫面 -->
+    <div id="auth-screen" class="min-h-screen w-full flex-col items-center justify-center p-4 hidden">
+        <div class="w-full max-w-sm">
+            <form id="auth-form" class="bg-slate-800 shadow-2xl rounded-2xl px-8 pt-10 pb-8 mb-4">
+                <h1 class="text-3xl font-bold text-center mb-2 text-amber-400">員工身份驗證</h1>
+                <p class="text-center text-slate-400 mb-8">請輸入您的員工工號與居留證號。</p>
+                <div class="mb-4">
+                    <label class="block text-slate-300 text-sm font-bold mb-2" for="employeeId">員工工號 (或管理密碼)</label>
+                    <input id="employeeId" type="text" placeholder="請輸入工號" class="input-field"/>
+                </div>
+                <div class="mb-6">
+                    <label class="block text-slate-300 text-sm font-bold mb-2" for="permitId">居留證號</label>
+                    <input id="permitId" type="password" placeholder="請輸入居留證號" class="input-field"/>
+                </div>
+                <p id="auth-error" class="text-red-500 text-xs italic mb-4 text-center h-4"></p>
+                <div class="flex items-center justify-center">
+                    <button type="submit" class="w-full btn-primary py-3">驗證並進入</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 主應用程式畫面 -->
+    <div id="app-screen" class="min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 relative overflow-hidden hidden">
+        <!-- 結果彈出視窗 -->
+        <div id="result-modal" class="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-50 hidden">
+            <div class="bg-slate-800 rounded-2xl shadow-2xl p-8 m-4 text-center animate-fade-in-up">
+                <h2 id="result-participant" class="text-2xl font-bold text-slate-300 mb-2"></h2>
+                <p class="text-lg text-slate-400 mb-4">您抽中了：</p>
+                <div id="result-prize" class="text-4xl font-extrabold px-6 py-3 rounded-lg"></div>
+            </div>
+        </div>
+        
+        <!-- 員工管理視窗 -->
+        <div id="db-modal" class="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-50 hidden">
+            <div class="bg-slate-800 rounded-2xl shadow-2xl p-6 m-4 w-full max-w-3xl flex flex-col max-h-[90vh]">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-2xl font-bold text-amber-400">管理員工名單</h2>
+                    <button id="close-db-modal" class="text-slate-400 hover:text-white text-3xl leading-none">&times;</button>
+                </div>
+                <p id="db-message" class="text-sm text-center mb-2 h-4"></p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 flex-grow overflow-y-auto pr-2 no-scrollbar">
+                    <div>
+                        <h3 class="text-lg font-semibold mb-2 border-b border-slate-700 pb-1">逐筆新增</h3>
+                        <div class="space-y-3 mt-3">
+                            <input type="text" id="new-employee-id" placeholder="員工工號" class="input-field"/>
+                            <input type="text" id="new-permit-id" placeholder="居留證號" class="input-field"/>
+                            <button id="add-employee-btn" class="w-full btn-primary py-2">新增員工</button>
+                        </div>
+                        <h3 class="text-lg font-semibold mb-2 mt-6 border-b border-slate-700 pb-1">批量匯入</h3>
+                        <div class="space-y-3 mt-3">
+                            <textarea id="batch-input" placeholder="每行一筆，格式：工號,居留證號" rows="5" class="input-field"></textarea>
+                            <button id="batch-add-btn" class="w-full py-2 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-500 t-colors">匯入列表</button>
+                        </div>
+                    </div>
+                    <div>
+                        <h3 id="employee-list-title" class="text-lg font-semibold mb-2 border-b border-slate-700 pb-1"></h3>
+                        <div id="employee-list" class="space-y-2 mt-3 overflow-y-auto h-[350px] pr-2 no-scrollbar"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 主畫面內容 -->
+        <div class="absolute top-4 right-4 text-right z-10">
+            <p class="text-slate-300">歡迎, <span id="current-participant" class="font-bold text-amber-400"></span></p>
+            <button id="logout-btn" class="text-sm text-slate-400 hover:text-white underline">登出</button>
+        </div>
+        
+        <main class="w-full max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-5 gap-8">
+            <div id="wheel-section" class="lg:col-span-5 flex flex-col items-center justify-center space-y-8 py-8">
+                <h1 class="text-4xl sm:text-5xl font-black text-center tracking-tight">幸運大轉盤</h1>
+                <div class="relative w-full max-w-sm sm:max-w-md aspect-square flex items-center justify-center">
+                    <div class="absolute left-1/2 -top-2 -translate-x-1/2 z-20" aria-hidden>
+                        <svg width="40" height="50" viewBox="0 0 40 50" fill="none" xmlns="http://www.w3.org/2000/svg" class="drop-shadow-lg">
+                            <path d="M20 0L39.0526 37.5H0.947441L20 0Z" fill="#FBBF24"></path>
+                            <path d="M20 50C24.1421 50 27.5 46.6421 27.5 42.5C27.5 38.3579 24.1421 35 20 35C15.8579 35 12.5 38.3579 12.5 46.6421 15.8579 50 20 50Z" fill="#FBBF24"></path>
+                        </svg>
+                    </div>
+                    <div id="wheel" class="w-full h-full rounded-full shadow-2xl" style="transition: transform 5s cubic-bezier(0.25, 0.1, 0.25, 1); transform: rotate(0deg)">
+                         <svg id="wheel-svg" viewBox="0 0 400 400" class="w-full h-full"></svg>
+                    </div>
+                    <button id="spin-center-btn" class="absolute inset-0 flex items-center justify-center cursor-pointer group">
+                        <div class="w-20 h-20 rounded-full bg-slate-800 border-4 border-slate-700 shadow-inner flex items-center justify-center text-lg font-bold text-slate-300 group-hover:bg-slate-700 t-colors">開始</div>
+                    </button>
+                </div>
+                <button id="spin-main-btn" class="w-full max-w-xs px-8 py-4 rounded-full text-xl font-bold transition-all duration-300 ease-in-out disabled:cursor-not-allowed disabled:opacity-50 bg-amber-400 text-slate-900 hover:bg-amber-300 disabled:bg-slate-600 shadow-[0_5px_20px_-5px_rgba(251,191,36,0.5)] hover:shadow-[0_8px_30px_-8px_rgba(251,191,36,0.6)] focus:outline-none focus:ring-4 focus:ring-amber-400/50"></button>
+            </div>
+            
+            <div id="admin-panel" class="lg:col-span-2 w-full bg-slate-800/50 rounded-2xl p-6 shadow-lg h-[80vh] flex-col hidden">
+                <div class="flex border-b border-slate-700 mb-4">
+                    <button data-tab="prizes" class="tab-btn px-4 py-2 font-semibold t-colors">獎品設定</button>
+                    <button data-tab="logs" class="tab-btn px-4 py-2 font-semibold t-colors">抽獎紀錄</button>
+                    <button data-tab="settings" class="tab-btn px-4 py-2 font-semibold t-colors">管理設定</button>
+                </div>
+                <div class="flex-grow overflow-y-auto pr-2 no-scrollbar">
+                    <div id="tab-prizes" class="tab-content space-y-2"></div>
+                    <div id="tab-logs" class="tab-content space-y-2 text-sm hidden"></div>
+                    <div id="tab-settings" class="tab-content space-y-4 pt-4 animate-fade-in-up hidden">
+                        <h3 class="text-xl font-bold text-slate-200">系統控制</h3>
+                        <div>
+                            <button id="manage-employees-btn" class="w-full text-center px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg t-colors">管理員工名單</button>
+                            <p class="text-xs text-slate-500 mt-1">新增、刪除、或批量匯入員工資料。</p>
+                        </div>
+                        <div>
+                            <button id="reset-remaining-btn" class="w-full text-center px-4 py-2 bg-sky-600 hover:bg-sky-500 rounded-lg t-colors">重設獎品數量</button>
+                            <p class="text-xs text-slate-500 mt-1">將所有獎品的剩餘數量恢復為預設值。</p>
+                        </div>
+                        <div>
+                            <button id="reset-all-btn" class="w-full text-center px-4 py-2 bg-red-700 hover:bg-red-600 rounded-lg t-colors">重設所有資料</button>
+                            <p class="text-xs text-slate-500 mt-1">警告：此操作將會清空所有抽獎紀錄和已用工號。</p>
+                        </div>
+                        <h3 class="text-xl font-bold text-slate-200 mt-4 pt-4 border-t border-slate-700">資料匯出</h3>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <button id="export-history-btn" class="btn-export">匯出抽獎紀錄</button>
+                            <button id="export-winners-btn" class="btn-export">匯出已中獎名單</button>
+                            <button id="export-non-winners-btn" class="btn-export">匯出未中獎名單</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+    document.addEventListener('DOMContentLoaded', () => {
+        
+        // --- [修改] 自動偵測環境變數 ---
+        const getAppId = () => typeof __app_id !== 'undefined' ? __app_id : 'default-lucky-draw';
+        const getFirebaseConfig = () => typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const getInitialAuthToken = () => typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // --- 預設資料 ---
+        const DEFAULT_EMPLOYEES = [
+            { empId: 'EMP001', pmtId: 'A123456781' }, { empId: 'EMP002', pmtId: 'A123456782' },
+            { empId: 'EMP003', pmtId: 'A123456783' }, { empId: 'EMP004', pmtId: 'A123456784' },
+            { empId: 'EMP005', pmtId: 'A123456785' },
+        ];
+        const DEFAULT_PRIZES = [
+            { id: 1, label: "特獎", color: "#FBBF24", weight: 1, remaining: 1 }, { id: 2, label: "頭獎", color: "#F87171", weight: 2, remaining: 2 },
+            { id: 3, label: "二獎", color: "#34D399", weight: 3, remaining: 3 }, { id: 4, label: "三獎", color: "#60A5FA", weight: 4, remaining: 5 },
+            { id: 5, label: "再接再厲", color: "#A78BFA", weight: 5, remaining: 10 }, { id: 6, label: "銘謝惠顧", color: "#9CA3AF", weight: 8, remaining: 20 },
+        ];
+
+        // --- 應用程式狀態 ---
+        let firestoreDb;
+        let docRef; // Firestore document reference
+        const FIRESTORE_PATH = `artifacts/${getAppId()}/public/data/lucky_draw/main_state`;
+
+        let state = {
+            prizes: [],
+            logs: [],
+            usedIds: [],
+            employees: [],
+            spinning: false,
+            angle: 0,
+            currentParticipant: null,
+            activeTab: 'prizes',
+        };
+
+        // --- DOM 元素 ---
+        const $ = (selector) => document.querySelector(selector);
+        const $$ = (selector) => document.querySelectorAll(selector);
+
+        const loadingScreen = $('#loading-screen');
+        const loadingText = $('#loading-text');
+        const authScreen = $('#auth-screen');
+        const appScreen = $('#app-screen');
+        const authForm = $('#auth-form');
+        const employeeIdInput = $('#employeeId');
+        const permitIdInput = $('#permitId');
+        const authError = $('#auth-error');
+        const wheelSection = $('#wheel-section');
+        const adminPanel = $('#admin-panel');
+        const currentParticipantSpan = $('#current-participant');
+        const logoutBtn = $('#logout-btn');
+        const wheel = $('#wheel');
+        const wheelSvg = $('#wheel-svg');
+        const spinCenterBtn = $('#spin-center-btn');
+        const spinMainBtn = $('#spin-main-btn');
+        const resultModal = $('#result-modal');
+        const resultParticipant = $('#result-participant');
+        const resultPrize = $('#result-prize');
+
+        // --- SVG 輔助函式 ---
+        const polarToCartesian = (cx, cy, r, angle) => {
+            const rad = ((angle - 90) * Math.PI) / 180.0;
+            return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+        };
+        const describeArc = (x, y, r, startAngle, endAngle) => {
+            const start = polarToCartesian(x, y, r, endAngle);
+            const end = polarToCartesian(x, y, r, startAngle);
+            const flag = endAngle - startAngle <= 180 ? '0' : '1';
+            return ['M', start[0], start[1], 'A', r, r, 0, flag, 0, end[0], end[1], 'L', x, y, 'Z'].join(' ');
+        };
+
+        // --- 渲染函式 ---
+        function renderWheel() {
+            if (!state.prizes || state.prizes.length === 0) return;
+            wheelSvg.innerHTML = ''; // 清空
+            const size = 400;
+            const radius = size / 2;
+            const sectors = state.prizes.length;
+            const arc = sectors > 0 ? 360 / sectors : 0;
+
+            const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+            defs.innerHTML = `<filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="0" stdDeviation="5" floodColor="#000" floodOpacity="0.5"/></filter>`;
+            wheelSvg.appendChild(defs);
+
+            const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            circle.setAttribute('cx', radius);
+            circle.setAttribute('cy', radius);
+            circle.setAttribute('r', radius);
+            circle.setAttribute('fill', '#27334d');
+            circle.setAttribute('filter', 'url(#shadow)');
+            wheelSvg.appendChild(circle);
+
+            const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            state.prizes.forEach((p, i) => {
+                const startAngle = i * arc;
+                const endAngle = startAngle + arc;
+                const pathData = describeArc(radius, radius, radius - 2, startAngle, endAngle);
+                const [tx, ty] = polarToCartesian(radius, radius, radius * 0.65, startAngle + arc / 2);
+                
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', pathData);
+                path.setAttribute('fill', p.color);
+                path.setAttribute('stroke', '#374151');
+                path.setAttribute('stroke-width', '2');
+
+                const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                text.setAttribute('x', tx);
+                text.setAttribute('y', ty);
+                text.setAttribute('text-anchor', 'middle');
+                text.setAttribute('dominant-baseline', 'middle');
+                text.setAttribute('font-size', '14');
+                text.setAttribute('font-weight', '600');
+                text.setAttribute('fill', '#111827');
+                text.setAttribute('transform', `rotate(${startAngle + arc / 2 + 90}, ${tx}, ${ty})`);
+                text.textContent = p.label;
+                
+                const sectorG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+                sectorG.appendChild(path);
+                sectorG.appendChild(text);
+                g.appendChild(sectorG);
+            });
+            wheelSvg.appendChild(g);
+        }
+
+        function renderAdminPanel() {
+            renderPrizesTab();
+            renderLogsTab();
+            switchTab(state.activeTab);
+        }
+
+        function renderPrizesTab() {
+            const container = $('#tab-prizes');
+            container.innerHTML = '';
+            state.prizes.forEach((p, i) => {
+                const el = document.createElement('div');
+                el.className = 'grid grid-cols-6 gap-2 items-center bg-slate-700/50 p-2 rounded-lg';
+                el.innerHTML = `
+                    <div class="col-span-3 flex items-center">
+                        <span class="w-4 h-4 rounded-full mr-3 shrink-0" style="background-color: ${p.color};"></span>
+                        <input type="text" value="${p.label}" data-index="${i}" data-field="label" class="prize-input bg-transparent w-full focus:outline-none focus:ring-1 focus:ring-amber-500 rounded px-1"/>
+                    </div>
+                    <div class="col-span-1 text-center">
+                        <input type="number" min="0" value="${p.weight}" data-index="${i}" data-field="weight" class="prize-input bg-slate-800 w-12 text-center rounded focus:outline-none focus:ring-1 focus:ring-amber-500"/>
+                    </div>
+                    <div class="col-span-2 text-right">
+                        <span>剩餘: </span>
+                        <input type="number" min="0" value="${p.remaining}" data-index="${i}" data-field="remaining" class="prize-input bg-slate-800 w-12 text-center rounded focus:outline-none focus:ring-1 focus:ring-amber-500"/>
+                    </div>`;
+                container.appendChild(el);
+            });
+        }
+
+        function renderLogsTab() {
+            const container = $('#tab-logs');
+            container.innerHTML = '';
+            if (state.logs.length === 0) {
+                container.innerHTML = `<p class="text-slate-500 text-center pt-8">目前沒有抽獎紀錄。</p>`;
+                return;
+            }
+            state.logs.forEach(log => {
+                const el = document.createElement('div');
+                el.className = 'flex justify-between bg-slate-700/50 p-2 rounded-lg';
+                el.innerHTML = `
+                    <span class="font-mono text-slate-400">${log.employeeId}</span>
+                    <span class="font-semibold">${log.prize}</span>
+                    <span class="text-slate-500">${new Date(log.ts).toLocaleTimeString()}</span>`;
+                container.appendChild(el);
+            });
+        }
+        
+        function renderEmployeeList() {
+             const container = $('#employee-list');
+             const title = $('#employee-list-title');
+             container.innerHTML = '';
+             title.textContent = `現有名單 (${state.employees.length}人)`;
+             state.employees.forEach(({empId, pmtId}) => {
+                const el = document.createElement('div');
+                el.className = 'flex justify-between items-center bg-slate-700/50 p-2 rounded-lg text-sm';
+                el.innerHTML = `
+                    <div class="font-mono">
+                        <span class="text-slate-300">${empId}</span>
+                        <span class="text-slate-500 ml-3">${pmtId}</span>
+                    </div>
+                    <button data-empid="${empId}" class="delete-employee-btn text-red-500 hover:text-red-400 text-xs px-2 py-1 rounded bg-red-900/50">刪除</button>`;
+                container.appendChild(el);
+             });
+        }
+
+        function updateUI() {
+            const isAdmin = state.currentParticipant === "系統管理員";
+            const activePrizes = state.prizes.filter(p => p.remaining > 0);
+            
+            // 根據登入狀態顯示/隱藏畫面
+            if (state.currentParticipant) {
+                authScreen.classList.add('hidden');
+                authScreen.classList.remove('flex');
+                appScreen.classList.remove('hidden');
+                currentParticipantSpan.textContent = state.currentParticipant;
+            } else {
+                authScreen.classList.remove('hidden');
+                authScreen.classList.add('flex');
+                appScreen.classList.add('hidden');
+                return; // 未登入，不需更新主畫面
+            }
+
+            // 根據是否為管理員調整佈局
+            if (isAdmin) {
+                wheelSection.className = "lg:col-span-3 flex flex-col items-center justify-center space-y-8 py-8";
+                adminPanel.classList.remove('hidden');
+                adminPanel.classList.add('flex');
+            } else {
+                wheelSection.className = "lg:col-span-5 flex flex-col items-center justify-center space-y-8 py-8";
+                adminPanel.classList.add('hidden');
+                adminPanel.classList.remove('flex');
+            }
+            
+            // 更新抽獎按鈕狀態
+            const spinDisabled = state.spinning || activePrizes.length === 0;
+            [spinCenterBtn, spinMainBtn].forEach(btn => btn.disabled = spinDisabled);
+            if (activePrizes.length === 0) {
+                spinMainBtn.textContent = "獎品已抽完";
+            } else if (state.spinning) {
+                spinMainBtn.textContent = "轉動中...";
+            } else {
+                spinMainBtn.textContent = "開始抽獎！";
+            }
+
+            // 首次渲染或資料變動時重繪轉盤和管理面板
+            renderWheel();
+            if (isAdmin) {
+                renderAdminPanel();
+            }
+        }
+        
+        // --- 核心邏輯 ---
+        function handleSpin() {
+            if (state.spinning || !state.currentParticipant) return;
+            const availablePrizes = state.prizes.filter(p => p.remaining > 0);
+            if (availablePrizes.length === 0) { alert("所有獎品均已抽完！"); return; }
+
+            state.spinning = true;
+            updateUI();
+
+            const picked = weightedPick(availablePrizes);
+            if (!picked) { state.spinning = false; updateUI(); return; }
+
+            // 更新獎品剩餘數量
+            const newPrizes = state.prizes.map(p => p.id === picked.id ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p).sort((a,b)=>a.id-b.id);
+            
+            // 新增抽獎紀錄
+            const newLog = { ts: new Date().toISOString(), prize: picked.label, id: picked.id, employeeId: state.currentParticipant };
+            const newLogs = [newLog, ...state.logs].slice(0, 100);
+
+            // 組合要更新到 Firestore 的資料
+            const updates = {
+                prizes: newPrizes,
+                logs: newLogs,
+            };
+
+            // 新增已中獎名單 (如果不是管理員)
+            if (state.currentParticipant !== "系統管理員") {
+                updates.usedIds = [...state.usedIds, state.currentParticipant];
+            }
+            
+            // 一次性寫入所有更新
+            docRef.update(updates);
+
+            const pickedIndex = state.prizes.findIndex((p) => p.id === picked.id);
+            const sectors = state.prizes.length;
+            const arc = sectors > 0 ? 360 / sectors : 0;
+            
+            const sectorCenter = pickedIndex * arc + arc / 2;
+            const targetStopAngle = 360 - sectorCenter;
+            const currentVisualAngle = state.angle % 360;
+            const requiredRotation = (targetStopAngle - currentVisualAngle + 360) % 360;
+            const extraSpins = 8;
+            const randomOffset = (Math.random() - 0.5) * arc * 0.8;
+            const totalRotationToAdd = (extraSpins * 360) + requiredRotation + randomOffset;
+            
+            state.angle += totalRotationToAdd;
+            wheel.style.transform = `rotate(${state.angle}deg)`;
+            
+            const handleSpinEnd = () => {
+                wheel.removeEventListener('transitionend', handleSpinEnd);
+                state.spinning = false;
+                
+                resultParticipant.textContent = `恭喜，${state.currentParticipant}！`;
+                resultPrize.textContent = picked.label;
+                resultPrize.style.backgroundColor = picked.color;
+                resultPrize.style.color = '#111827';
+                resultModal.classList.remove('hidden');
+
+                setTimeout(() => {
+                    resultModal.classList.add('hidden');
+                    state.currentParticipant = null;
+                    updateUI(); // 回到登入畫面
+                }, 3000);
+            };
+            wheel.addEventListener('transitionend', handleSpinEnd, { once: true });
+        }
+
+        function weightedPick(items) {
+            const total = items.reduce((sum, p) => sum + (Number(p.weight) || 0), 0);
+            if (total <= 0) return items[Math.floor(Math.random() * items.length)];
+            let r = Math.random() * total;
+            for (const p of items) {
+                r -= Number(p.weight) || 0;
+                if (r <= 0) return p;
+            }
+            return items[items.length - 1];
+        }
+        
+        function handleVerification(e) {
+            e.preventDefault();
+            const empId = employeeIdInput.value.trim();
+            const pmtId = permitIdInput.value.trim();
+            const adminPassword = "20251001";
+            authError.textContent = "";
+
+            if (empId === adminPassword) {
+                state.currentParticipant = "系統管理員";
+                employeeIdInput.value = "";
+                permitIdInput.value = "";
+                state.activeTab = 'settings';
+                updateUI();
+                return;
+            }
+            if (!empId || !pmtId) { authError.textContent = "工號與居留證號皆不能為空。"; return; }
+
+            const user = state.employees.find(u => u.empId.toUpperCase() === empId.toUpperCase() && u.pmtId.toUpperCase() === pmtId.toUpperCase());
+            if (!user) { authError.textContent = "工號或居留證號驗證失敗。"; return; }
+            if (state.usedIds.map(id => id.toUpperCase()).includes(user.empId.toUpperCase())) { authError.textContent = "此工號已抽過獎，無法重複參加。"; return; }
+            
+            state.currentParticipant = user.empId;
+            employeeIdInput.value = "";
+            permitIdInput.value = "";
+            updateUI();
+        }
+
+        function handleLogout() {
+            state.currentParticipant = null;
+            updateUI();
+        }
+        
+        function switchTab(tabName) {
+            state.activeTab = tabName;
+            $$('.tab-content').forEach(el => el.classList.add('hidden'));
+            $$('.tab-btn').forEach(el => {
+                el.classList.remove('tab-active');
+                el.classList.add('tab-inactive');
+            });
+            $(`#tab-${tabName}`).classList.remove('hidden');
+            $(`[data-tab="${tabName}"]`).classList.add('tab-active');
+            $(`[data-tab="${tabName}"]`).classList.remove('tab-inactive');
+        }
+
+        // --- Firebase Functions ---
+        function setupRealtimeListener() {
+            if (!docRef) return;
+            docRef.onSnapshot((doc) => {
+                if (doc.exists) {
+                    const cloudData = doc.data();
+                    state.prizes = (cloudData.prizes || DEFAULT_PRIZES).sort((a, b) => a.id - b.id);
+                    state.logs = cloudData.logs || [];
+                    state.usedIds = cloudData.usedIds || [];
+                    state.employees = cloudData.employees || DEFAULT_EMPLOYEES;
+                } else {
+                    // 文件不存在，可能是首次使用，用預設值建立
+                    const defaultState = {
+                        prizes: DEFAULT_PRIZES.sort((a, b) => a.id - b.id),
+                        logs: [],
+                        usedIds: [],
+                        employees: DEFAULT_EMPLOYEES,
+                    };
+                    docRef.set(defaultState); // onSnapshot 會自動接收到這個更新
+                }
+                updateUI(); // 每次雲端資料變動都更新畫面
+            }, (error) => {
+                console.error("Firestore listener failed: ", error);
+                loadingText.textContent = "雲端同步失敗，請檢查網路連線。";
+                loadingScreen.classList.remove('hidden');
+            });
+        }
+
+        async function initializeApp() {
+            const firebaseConfig = getFirebaseConfig();
+            const initialAuthToken = getInitialAuthToken();
+
+            if (!firebaseConfig) {
+                loadingText.textContent = '連接失敗: 找不到 Firebase 設定。';
+                return;
+            }
+            
+            try {
+                const app = firebase.initializeApp(firebaseConfig);
+                firestoreDb = app.firestore();
+                const auth = app.auth();
+
+                if (initialAuthToken) {
+                    await auth.signInWithCustomToken(initialAuthToken);
+                } else {
+                    await auth.signInAnonymously();
+                }
+
+                auth.onAuthStateChanged((user) => {
+                    if (user) {
+                        docRef = firestoreDb.doc(FIRESTORE_PATH);
+                        setupRealtimeListener();
+                        loadingScreen.classList.add('hidden');
+                    } else {
+                        loadingText.textContent = '連接失敗: 認證無效。';
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase 初始化失敗:", error);
+                loadingText.textContent = `連接失敗: ${error.message}`;
+            }
+        }
+        
+        // --- 事件綁定 ---
+        authForm.addEventListener('submit', handleVerification);
+        logoutBtn.addEventListener('click', handleLogout);
+        [spinCenterBtn, spinMainBtn].forEach(btn => addEventListener('click', handleSpin));
+        
+        $$('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+        });
+
+        $('#tab-prizes').addEventListener('change', (e) => {
+            if (e.target.classList.contains('prize-input')) {
+                const { index, field } = e.target.dataset;
+                const value = e.target.type === 'number' ? Number(e.target.value) : e.target.value;
+                const newPrizes = [...state.prizes];
+                newPrizes[index][field] = value;
+                docRef.update({ prizes: newPrizes.sort((a,b)=>a.id-b.id) });
+            }
+        });
+        
+        $('#reset-remaining-btn').addEventListener('click', () => {
+            if (confirm("您確定要重設所有獎品的剩餘數量嗎？")) {
+                const next = state.prizes.map(p => {
+                    const t = DEFAULT_PRIZES.find(dp => dp.id === p.id);
+                    return { ...p, remaining: t ? t.remaining : 0 };
+                });
+                docRef.update({ prizes: next.sort((a,b)=>a.id-b.id) });
+            }
+        });
+
+        $('#reset-all-btn').addEventListener('click', () => {
+            if (confirm("警告：此操作將會清空所有抽獎紀錄和已用工號，您確定嗎？(員工名單將保留)")) {
+                docRef.update({ logs: [], usedIds: [] });
+            }
+        });
+        
+        $('#manage-employees-btn').addEventListener('click', () => {
+            renderEmployeeList();
+            $('#db-modal').classList.remove('hidden');
+        });
+        $('#close-db-modal').addEventListener('click', () => $('#db-modal').classList.add('hidden'));
+
+        function showDbMessage(text, isError = false) {
+            const msgEl = $('#db-message');
+            msgEl.textContent = text;
+            msgEl.style.color = isError ? '#f87171' : '#34d399';
+            setTimeout(() => msgEl.textContent = '', 3000);
+        }
+
+        $('#add-employee-btn').addEventListener('click', () => {
+            const empId = $('#new-employee-id').value.trim();
+            const pmtId = $('#new-permit-id').value.trim();
+            if (!empId || !pmtId) { showDbMessage('工號和居留證號不能為空。', true); return; }
+            if (state.employees.some(e => e.empId.toUpperCase() === empId.toUpperCase())) { showDbMessage('此工號已存在。', true); return; }
+            
+            const next = [...state.employees, { empId, pmtId }];
+            docRef.update({ employees: next });
+            showDbMessage(`成功新增工號：${empId}`);
+            $('#new-employee-id').value = '';
+            $('#new-permit-id').value = '';
+        });
+
+        $('#batch-add-btn').addEventListener('click', () => {
+            const batchInput = $('#batch-input').value;
+            const existingEmpIds = new Set(state.employees.map(e => e.empId.toUpperCase()));
+            const employeesToAdd = batchInput.split('\n')
+                .map(line => line.split(/[,，\s]+/).map(item => item.trim()))
+                .filter(parts => parts.length == 2 && parts[0] && parts[1])
+                .map(([empId, pmtId]) => ({ empId, pmtId }))
+                .filter(employee => !existingEmpIds.has(employee.empId.toUpperCase()));
+
+            if (employeesToAdd.length === 0) { showDbMessage('沒有可新增的資料，請檢查格式或是否重複。', true); return; }
+            
+            const next = [...state.employees, ...employeesToAdd];
+            docRef.update({ employees: next });
+            showDbMessage(`成功批量新增 ${employeesToAdd.length} 筆資料。`);
+            $('#batch-input').value = '';
+        });
+
+        $('#employee-list').addEventListener('click', (e) => {
+            if (e.target.classList.contains('delete-employee-btn')) {
+                const empIdToDelete = e.target.dataset.empid;
+                const next = state.employees.filter(u => u.empId.toUpperCase() !== empIdToDelete.toUpperCase());
+                docRef.update({ employees: next });
+                showDbMessage(`已刪除工號：${empIdToDelete}`);
+            }
+        });
+        
+        function downloadCSV(content, fileName) {
+            const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a");
+            if (link.download !== undefined) {
+                const url = URL.createObjectURL(blob);
+                link.setAttribute("href", url);
+                link.setAttribute("download", fileName);
+                link.style.visibility = 'hidden';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            }
+        }
+        
+        $('#export-history-btn').addEventListener('click', () => {
+            let csv = "\uFEFF"; // BOM for Excel
+            csv += "抽獎時間,員工工號,獎品名稱\n";
+            state.logs.forEach(log => {
+                csv += `${new Date(log.ts).toLocaleString('zh-TW')},${log.employeeId},${log.prize}\n`;
+            });
+            downloadCSV(csv, '抽獎紀錄.csv');
+        });
+
+        $('#export-winners-btn').addEventListener('click', () => {
+            let csv = "\uFEFF";
+            csv += "已中獎員工工號\n";
+            state.usedIds.forEach(id => {
+                csv += `${id}\n`;
+            });
+            downloadCSV(csv, '已中獎名單.csv');
+        });
+
+        $('#export-non-winners-btn').addEventListener('click', () => {
+            const winnersSet = new Set(state.usedIds.map(id => id.toUpperCase()));
+            const nonWinners = state.employees.filter(user => !winnersSet.has(user.empId.toUpperCase()));
+            let csv = "\uFEFF";
+            csv += "未中獎員工工號,居留證號\n";
+            nonWinners.forEach(user => {
+                csv += `${user.empId},${user.pmtId}\n`;
+            });
+            downloadCSV(csv, '未中獎名單.csv');
+        });
+
+        // --- App Initialization ---
+        initializeApp();
+    });
+    </script>
+</body>
+</html>
